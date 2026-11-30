@@ -161,6 +161,9 @@ const PauseMenu = (() => {
         isOpen = false;
         box.classList.add('hidden');
         clearSprites();
+        titleBox.replaceChildren();
+        listEl.replaceChildren();
+        hintBox.replaceChildren();
     }
 
     async function handleKeyDown(e) {
@@ -171,23 +174,23 @@ const PauseMenu = (() => {
         if (busy) return true;
 
         const key = (e.key || '').toLowerCase();
-        if (key === 'w' || key === 'ц' || e.key === 'ArrowUp') {
+        if (key === 'w' || key === 'ц' || e.code === 'KeyW' || e.key === 'ArrowUp') {
             if (rowEls.length > 0) {
                 selectedIndex = (selectedIndex - 1 + rowEls.length) % rowEls.length;
                 if (typeof SoundManager !== 'undefined') SoundManager.playSFX(scrollSound);
                 updateVisual();
             }
-        } else if (key === 's' || key === 'і' || e.key === 'ArrowDown') {
+        } else if (key === 's' || key === 'і' || e.code === 'KeyS' || e.key === 'ArrowDown') {
             if (rowEls.length > 0) {
                 selectedIndex = (selectedIndex + 1) % rowEls.length;
                 if (typeof SoundManager !== 'undefined') SoundManager.playSFX(scrollSound);
                 updateVisual();
             }
-        } else if (e.key === 'Enter' || e.key === ' ') {
+        } else if (e.key === 'Enter' || e.key === ' ' || SettingsMenu.isActionPressed('accept', e)) {
             const chosen = rowEls[selectedIndex];
             const actionId = chosen ? chosen.dataset.action : 'resume';
             await selectAction(actionId);
-        } else if (e.key === 'Escape' || e.key === 'Backspace' || key === 'p' || key === 'з') {
+        } else if (e.key === 'Escape' || e.key === 'Backspace' || SettingsMenu.isActionPressed('back', e) || key === 'p' || key === 'з') {
             // Без звуку при продовженні пісні
             await selectAction('resume');
         }

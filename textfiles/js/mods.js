@@ -93,6 +93,9 @@ const ModsMenu = (() => {
         isOpen = false;
         buildVersion++;
         clearSprites();
+        titleBox.replaceChildren();
+        statusBox.replaceChildren();
+        hintBox.replaceChildren();
         overlay.classList.add('hidden');
         SoundManager.playSFX(cancelSound);
 
@@ -106,7 +109,7 @@ const ModsMenu = (() => {
     document.addEventListener('keydown', (e) => {
         if (!isOpen) return;
 
-        if (e.key === 'Escape' || e.key === 'Backspace') {
+        if (e.key === 'Escape' || e.key === 'Backspace' || SettingsMenu.isActionPressed('back', e)) {
             e.preventDefault();
             e.stopPropagation();
             close();

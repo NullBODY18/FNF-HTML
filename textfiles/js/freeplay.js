@@ -52,6 +52,7 @@ const FreeplayMenu = (() => {
     let selectedDiffIndex = 1;
     let previewAudio = null;
     let playingSlug = null;
+    let previewPlaybackToken = 0;
 
     const sprites = [];
     const rowElements = [];
@@ -81,6 +82,10 @@ const FreeplayMenu = (() => {
     diffBadgeImg.draggable = false;
     diffBadgeImg.className = 'freeplay-diff-img';
 
+    const diffLabelEl = document.createElement('div');
+    diffLabelEl.id = 'freeplay-diff-label';
+    diffLabelEl.setAttribute('aria-live', 'polite');
+
     const rightArrowImg = document.createElement('img');
     rightArrowImg.src = `${FREEPLAY_IMG_DIR}/miniArrow.png`;
     rightArrowImg.alt = 'Next';
@@ -89,6 +94,7 @@ const FreeplayMenu = (() => {
 
     diffBar.appendChild(leftArrowImg);
     diffBar.appendChild(diffBadgeImg);
+    diffBar.appendChild(diffLabelEl);
     diffBar.appendChild(rightArrowImg);
 
     const songMetaBar = document.createElement('div');
@@ -274,11 +280,15 @@ const FreeplayMenu = (() => {
     }
 
     function stopPreviewAudio() {
+        previewPlaybackToken++;
         if (previewAudio) {
-            previewAudio.pause();
-            previewAudio.currentTime = 0;
-            previewAudio.onloadedmetadata = null;
-            previewAudio.ontimeupdate = null;
+            const oldAudio = previewAudio;
+            oldAudio.onloadedmetadata = null;
+            oldAudio.ontimeupdate = null;
+            if (oldAudio.readyState >= 1) {
+                try { oldAudio.currentTime = 0; } catch (_) {}
+            }
+            SoundManager.unregister(oldAudio);
             previewAudio = null;
         }
         playingSlug = null;
@@ -293,7 +303,9 @@ const FreeplayMenu = (() => {
         playingSlug = song.slug;
         timeTextEl.textContent = '00:00';
 
+        const token = previewPlaybackToken;
         const audio = SoundManager.register(new Audio(encodeURI(song.instPath)), 0.75);
+        audio.preload = 'auto';
         audio.loop = true;
         previewAudio = audio;
 
@@ -309,7 +321,11 @@ const FreeplayMenu = (() => {
             }
         };
 
-        audio.play().catch(() => {});
+        audio.play().then(() => {
+            if (token !== previewPlaybackToken || previewAudio !== audio || !isOpen || launchingGameplay) {
+                audio.pause();
+            }
+        }).catch(() => {});
     }
 
     function clearSprites() {
@@ -322,8 +338,14 @@ const FreeplayMenu = (() => {
 
     function updateDifficultyVisual() {
         const diff = DIFFICULTIES[selectedDiffIndex] || DIFFICULTIES[1];
+        const isUkrainian = AlphabetRenderer.getLanguage() === 'UKR';
         diffBadgeImg.src = diff.img;
         diffBadgeImg.alt = diff.fallback;
+        diffBadgeImg.style.display = isUkrainian ? 'none' : '';
+        diffLabelEl.style.display = isUkrainian ? 'block' : 'none';
+        diffLabelEl.textContent = isUkrainian
+            ? AlphabetRenderer.getPhrase(diff.labelKey, diff.fallback)
+            : '';
     }
 
     function getVisibleWindowIndices() {
@@ -445,6 +467,10 @@ const FreeplayMenu = (() => {
         hintBox.appendChild(hintSp.element);
     }
 
+    AlphabetRenderer.onLanguageChange(() => {
+        if (isOpen && !launchingGameplay) buildUI();
+    });
+
     async function open(onClose) {
         if (isOpen) return;
         isOpen = true;
@@ -462,6 +488,10 @@ const FreeplayMenu = (() => {
         buildVersion++;
         stopPreviewAudio();
         clearSprites();
+        songTitleBox.replaceChildren();
+        songListEl.replaceChildren();
+        modsCountBox.replaceChildren();
+        hintBox.replaceChildren();
         overlay.classList.add('hidden');
         SoundManager.playSFX(cancelSound);
 
@@ -523,27 +553,27 @@ const FreeplayMenu = (() => {
 
         const key = e.key.toLowerCase();
 
-        if (key === 'w' || key === 'ц' || e.key === 'ArrowUp') {
+        if (key === 'w' || key === 'ц' || e.code === 'KeyW' || e.key === 'ArrowUp') {
             e.preventDefault();
             e.stopPropagation();
             await changeSong(-1);
-        } else if (key === 's' || key === 'і' || e.key === 'ArrowDown') {
+        } else if (key === 's' || key === 'і' || e.code === 'KeyS' || e.key === 'ArrowDown') {
             e.preventDefault();
             e.stopPropagation();
             await changeSong(1);
-        } else if (key === 'a' || key === 'ф' || e.key === 'ArrowLeft') {
+        } else if (key === 'a' || key === 'ф' || e.code === 'KeyA' || e.key === 'ArrowLeft') {
             e.preventDefault();
             e.stopPropagation();
             changeDifficulty(-1);
-        } else if (key === 'd' || key === 'в' || e.key === 'ArrowRight') {
+        } else if (key === 'd' || key === 'в' || e.code === 'KeyD' || e.key === 'ArrowRight') {
             e.preventDefault();
             e.stopPropagation();
             changeDifficulty(1);
-        } else if (e.key === 'Enter' || e.key === ' ') {
+        } else if (e.key === 'Enter' || e.key === ' ' || SettingsMenu.isActionPressed('accept', e)) {
             e.preventDefault();
             e.stopPropagation();
             await launchSelectedSong();
-        } else if (e.key === 'Escape' || e.key === 'Backspace') {
+        } else if (e.key === 'Escape' || e.key === 'Backspace' || SettingsMenu.isActionPressed('back', e)) {
             e.preventDefault();
             e.stopPropagation();
             close();

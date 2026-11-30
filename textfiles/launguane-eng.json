@@ -1,4 +1,7 @@
 {
+  "main.freeplay": "FREEPLAY",
+  "main.options": "OPTIONS",
+  "main.mods": "MODS",
   "settings.title": "OPTIONS",
   "settings.controls": "CONTROLS",
   "settings.preference": "PREFERENCE",
