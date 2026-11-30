@@ -33,11 +33,26 @@ const AlphabetRenderer = (() => {
     const langListeners = new Set();
 
     let currentLang = loadLanguage();
+    document.documentElement.lang = currentLang === 'UKR' ? 'uk' : 'en';
     let dictsLoadedPromise = null;
     let globalTick = 0;
+    const animatedSprites = new Set();
 
     setInterval(() => {
         globalTick++;
+        animatedSprites.forEach(({ glyphEntries, scale }) => {
+            glyphEntries.forEach((entry) => {
+                if (entry.isSans || !entry.frames || !entry.frames.length) return;
+                const frame = entry.frames[globalTick % entry.frames.length];
+                if (entry.img.src !== frame.src) {
+                    entry.img.src = frame.src;
+                    if (frame.naturalHeight > 0) {
+                        entry.img.style.height = `${frame.naturalHeight * scale}px`;
+                        entry.img.style.width = 'auto';
+                    }
+                }
+            });
+        });
     }, FRAME_MS);
 
     function loadLanguage() {
@@ -93,6 +108,7 @@ const AlphabetRenderer = (() => {
 
     async function setLanguage(lang) {
         currentLang = lang === 'UKR' ? 'UKR' : 'ENG';
+        document.documentElement.lang = currentLang === 'UKR' ? 'uk' : 'en';
         try {
             localStorage.setItem(LANG_KEY, currentLang);
         } catch (_) {}
@@ -220,6 +236,7 @@ const AlphabetRenderer = (() => {
         container.style.gap = `${letterSpacing * scale}px`;
 
         const glyphEntries = [];
+        const animationTarget = { glyphEntries, scale };
         let renderToken = 0;
         let currentText = text;
 
@@ -291,19 +308,7 @@ const AlphabetRenderer = (() => {
 
         await rebuild(text);
 
-        const intervalId = setInterval(() => {
-            for (const entry of glyphEntries) {
-                if (entry.isSans || !entry.frames || !entry.frames.length) continue;
-                const frame = entry.frames[globalTick % entry.frames.length];
-                if (entry.img.src !== frame.src) {
-                    entry.img.src = frame.src;
-                    if (frame.naturalHeight > 0) {
-                        entry.img.style.height = `${frame.naturalHeight * scale}px`;
-                        entry.img.style.width = 'auto';
-                    }
-                }
-            }
-        }, FRAME_MS);
+        animatedSprites.add(animationTarget);
 
         return {
             element: container,
@@ -311,7 +316,8 @@ const AlphabetRenderer = (() => {
             refreshLang: () => rebuild(currentText),
             destroy: () => {
                 renderToken++;
-                clearInterval(intervalId);
+                animatedSprites.delete(animationTarget);
+                container.remove();
             }
         };
     }

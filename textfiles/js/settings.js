@@ -59,7 +59,14 @@ const SettingsMenu = (() => {
         try {
             const raw = localStorage.getItem(STORAGE_KEY);
             if (!raw) return { ...DEFAULT_BINDS };
-            return { ...DEFAULT_BINDS, ...JSON.parse(raw) };
+            const parsed = JSON.parse(raw);
+            const result = { ...DEFAULT_BINDS };
+            if (parsed && typeof parsed === 'object') {
+                Object.keys(DEFAULT_BINDS).forEach((action) => {
+                    if (typeof parsed[action] === 'string' && parsed[action]) result[action] = parsed[action];
+                });
+            }
+            return result;
         } catch (_) {
             return { ...DEFAULT_BINDS };
         }
@@ -151,23 +158,14 @@ const SettingsMenu = (() => {
     }
 
     function getCurrentLangCode() {
-        if (typeof AlphabetRenderer !== 'undefined' && typeof AlphabetRenderer.getLanguage === 'function') {
-            return AlphabetRenderer.getLanguage();
-        }
-        return 'eng';
+        return typeof AlphabetRenderer !== 'undefined' && AlphabetRenderer.getLanguage
+            ? AlphabetRenderer.getLanguage()
+            : 'ENG';
     }
 
     async function applyLanguageSwitch(targetLang) {
-        if (typeof AlphabetRenderer !== 'undefined') {
-            if (typeof AlphabetRenderer.setLanguage === 'function') {
-                await AlphabetRenderer.setLanguage(targetLang);
-            }
-            if (typeof AlphabetRenderer.loadDictionaries === 'function') {
-                await AlphabetRenderer.loadDictionaries(true);
-            }
-        }
-        if (typeof MainMenu !== 'undefined' && typeof MainMenu.refreshLanguage === 'function') {
-            MainMenu.refreshLanguage();
+        if (typeof AlphabetRenderer !== 'undefined' && AlphabetRenderer.setLanguage) {
+            await AlphabetRenderer.setLanguage(targetLang);
         }
     }
 
@@ -314,7 +312,7 @@ const SettingsMenu = (() => {
 
         const currentLang = getCurrentLangCode();
         const langValSprite = await AlphabetRenderer.createTextSprite(
-            currentLang === 'ua' ? 'УКРАЇНСЬКА' : 'ENGLISH',
+            currentLang === 'UKR' ? 'УКРАЇНСЬКА' : 'ENGLISH',
             { style: 'bold', scale: 0.72, letterSpacing: 3 }
         );
         if (version !== buildVersion) {
@@ -364,7 +362,7 @@ const SettingsMenu = (() => {
     }
 
     async function toggleLanguage() {
-        const nextLang = getCurrentLangCode() === 'ua' ? 'eng' : 'ua';
+        const nextLang = getCurrentLangCode() === 'UKR' ? 'ENG' : 'UKR';
         await applyLanguageSwitch(nextLang);
         SoundManager.playSFX(confirmSound);
         await buildUI();
@@ -387,6 +385,9 @@ const SettingsMenu = (() => {
         listeningAction = null;
         buildVersion++;
         clearSprites();
+        titleBox.replaceChildren();
+        listContainer.replaceChildren();
+        hintBox.replaceChildren();
         overlay.classList.add('hidden');
         SoundManager.playSFX(cancelSound);
 
@@ -404,14 +405,14 @@ const SettingsMenu = (() => {
         e.stopPropagation();
 
         if (listeningAction) {
-            if (e.key === 'Escape') {
+            if (e.key === 'Escape' || SettingsMenu.isActionPressed('back', e)) {
                 listeningAction = null;
                 SoundManager.playSFX(cancelSound);
                 await buildUI();
                 return;
             }
 
-            const chosenKey = (e.key && e.key.length === 1) ? e.key.toUpperCase() : e.code;
+            const chosenKey = e.code || ((e.key && e.key.length === 1) ? e.key.toUpperCase() : e.key);
             binds[listeningAction] = chosenKey;
             saveBinds();
             listeningAction = null;
@@ -423,33 +424,33 @@ const SettingsMenu = (() => {
         const key = (e.key || '').toLowerCase();
         const currentEntry = navEntries[selectedIndex];
 
-        if (key === 'w' || key === 'ц' || e.key === 'ArrowUp') {
+        if (key === 'w' || key === 'ц' || e.code === 'KeyW' || e.key === 'ArrowUp') {
             if (navEntries.length > 0) {
                 selectedIndex = (selectedIndex - 1 + navEntries.length) % navEntries.length;
                 SoundManager.playSFX(scrollSound);
                 updateSelectionVisual();
             }
-        } else if (key === 's' || key === 'і' || e.key === 'ArrowDown') {
+        } else if (key === 's' || key === 'і' || e.code === 'KeyS' || e.key === 'ArrowDown') {
             if (navEntries.length > 0) {
                 selectedIndex = (selectedIndex + 1) % navEntries.length;
                 SoundManager.playSFX(scrollSound);
                 updateSelectionVisual();
             }
-        } else if (key === 'a' || key === 'ф' || e.key === 'ArrowLeft') {
+        } else if (key === 'a' || key === 'ф' || e.code === 'KeyA' || e.key === 'ArrowLeft') {
             if (currentEntry && currentEntry.type === 'offset') {
                 const step = e.shiftKey ? 25 : 5;
                 await adjustOffset(-step);
             } else if (currentEntry && currentEntry.type === 'language') {
                 await toggleLanguage();
             }
-        } else if (key === 'd' || key === 'в' || e.key === 'ArrowRight') {
+        } else if (key === 'd' || key === 'в' || e.code === 'KeyD' || e.key === 'ArrowRight') {
             if (currentEntry && currentEntry.type === 'offset') {
                 const step = e.shiftKey ? 25 : 5;
                 await adjustOffset(step);
             } else if (currentEntry && currentEntry.type === 'language') {
                 await toggleLanguage();
             }
-        } else if (e.key === 'Enter' || e.key === ' ') {
+        } else if (e.key === 'Enter' || e.key === ' ' || SettingsMenu.isActionPressed('accept', e)) {
             if (!currentEntry) return;
             if (currentEntry.type === 'bind') {
                 listeningAction = currentEntry.action;
@@ -460,7 +461,7 @@ const SettingsMenu = (() => {
             } else if (currentEntry.type === 'language') {
                 await toggleLanguage();
             }
-        } else if (e.key === 'Escape' || e.key === 'Backspace') {
+        } else if (e.key === 'Escape' || e.key === 'Backspace' || SettingsMenu.isActionPressed('back', e)) {
             close();
         }
     }
@@ -478,10 +479,11 @@ const SettingsMenu = (() => {
     function isActionPressed(action, event) {
         const bound = binds[action];
         if (!bound) return false;
-        if (event.key && event.key.length === 1 && event.key.toUpperCase() === bound.toUpperCase()) {
-            return true;
-        }
-        return event.code === bound;
+        if (event.code === bound) return true;
+        if (event.key && event.key.length === 1 && event.key.toUpperCase() === bound.toUpperCase()) return true;
+        // Legacy binds stored as characters remain layout-independent.
+        if (bound.length === 1 && event.code === `Key${bound.toUpperCase()}`) return true;
+        return false;
     }
 
     return {

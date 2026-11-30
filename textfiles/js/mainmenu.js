@@ -14,12 +14,25 @@ const confirmSound = new Audio('sounds/confirmMenu.ogg');
 const cancelSound = new Audio('sounds/cancelMenu.ogg');
 
 let musicStarted = false;
+let menuMusicWanted = false;
+let menuMusicToken = 0;
+
+function setMenuMusicPlaying(shouldPlay) {
+    menuMusicWanted = shouldPlay;
+    const token = ++menuMusicToken;
+    if (!shouldPlay) {
+        menuMusic.pause();
+        return;
+    }
+    menuMusic.play().then(() => {
+        if (token !== menuMusicToken && !menuMusicWanted) menuMusic.pause();
+        else musicStarted = true;
+    }).catch(() => {});
+}
 
 function tryStartMusic() {
-    if (musicStarted) return;
-    menuMusic.play().then(() => {
-        musicStarted = true;
-    }).catch(() => {});
+    if (musicStarted || menuMusicWanted) return;
+    setMenuMusicPlaying(true);
 }
 
 const buttonsConfig = [
@@ -29,6 +42,7 @@ const buttonsConfig = [
         idlePrefix: 'freeplay idle',
         selectedPrefix: 'freeplay selected',
         element: document.getElementById('sprite-0'),
+        localeKey: 'main.freeplay',
         idleFrames: [],
         selectedFrames: []
     },
@@ -38,6 +52,7 @@ const buttonsConfig = [
         idlePrefix: 'options idle',
         selectedPrefix: 'options selected',
         element: document.getElementById('sprite-1'),
+        localeKey: 'main.options',
         idleFrames: [],
         selectedFrames: []
     },
@@ -47,6 +62,7 @@ const buttonsConfig = [
         idlePrefix: 'mods basic',
         selectedPrefix: 'mods white',
         element: document.getElementById('sprite-2'),
+        localeKey: 'main.mods',
         idleFrames: [],
         selectedFrames: []
     }
@@ -55,6 +71,8 @@ const buttonsConfig = [
 let currentIndex = 0;
 let isConfirming = false;
 let currentFrameTick = 0;
+let languageBuildToken = 0;
+const localizedMenuSprites = new Map();
 
 async function loadAnimationSequence(folder, prefix) {
     const frames = [];
@@ -83,6 +101,35 @@ function checkImageExists(url) {
     });
 }
 
+async function refreshLanguage() {
+    const token = ++languageBuildToken;
+    const isUkrainian = AlphabetRenderer.getLanguage() === 'UKR';
+    localizedMenuSprites.forEach((sprite) => { sprite.destroy(); sprite.element.remove(); });
+    localizedMenuSprites.clear();
+    if (!isUkrainian) {
+        buttonsConfig.forEach((button) => { button.element.style.display = ''; });
+        return;
+    }
+    for (const button of buttonsConfig) {
+        button.element.style.display = 'none';
+        const sprite = await AlphabetRenderer.createLocalizedSprite(
+            button.localeKey,
+            button.id === 'freeplay' ? 'FREEPLAY' : button.id === 'options' ? 'OPTIONS' : 'MODS',
+            { style: 'bold', scale: 1.18, letterSpacing: 4 }
+        );
+        if (token !== languageBuildToken) {
+            sprite.destroy();
+            return;
+        }
+        sprite.element.classList.add('menu-locale-label');
+        const parent = button.element.parentElement;
+        parent.appendChild(sprite.element);
+        localizedMenuSprites.set(button.id, sprite);
+    }
+}
+
+AlphabetRenderer.onLanguageChange(() => refreshLanguage());
+
 async function initSprites() {
     for (const btn of buttonsConfig) {
         btn.idleFrames = await loadAnimationSequence(btn.folder, btn.idlePrefix);
@@ -91,6 +138,7 @@ async function initSprites() {
 
     updateParallax();
     startAnimationLoop();
+    refreshLanguage();
     tryStartMusic();
 }
 
@@ -121,12 +169,10 @@ function updateParallax() {
 function onActionConfirmed(actionId) {
     if (actionId === 'freeplay') {
         menuContainer.classList.add('hidden');
-        menuMusic.pause();
+        setMenuMusicPlaying(false);
         FreeplayMenu.open(() => {
             menuContainer.classList.remove('hidden');
-            if (musicStarted) {
-                menuMusic.play().catch(() => {});
-            }
+            if (musicStarted) setMenuMusicPlaying(true);
         });
     } else if (actionId === 'options') {
         menuContainer.classList.add('hidden');
@@ -187,25 +233,26 @@ document.addEventListener('keydown', (e) => {
 
     const key = e.key.toLowerCase();
 
-    if (key === 'w' || key === 'ц' || e.key === 'ArrowUp') {
+    if (key === 'w' || key === 'ц' || e.code === 'KeyW' || e.key === 'ArrowUp') {
         currentIndex = (currentIndex - 1 + buttonsConfig.length) % buttonsConfig.length;
         currentFrameTick = 0;
         SoundManager.playSFX(scrollSound);
         updateParallax();
     } 
-    else if (key === 's' || key === 'і' || e.key === 'ArrowDown') {
+    else if (key === 's' || key === 'і' || e.code === 'KeyS' || e.key === 'ArrowDown') {
         currentIndex = (currentIndex + 1) % buttonsConfig.length;
         currentFrameTick = 0;
         SoundManager.playSFX(scrollSound);
         updateParallax();
     } 
-    else if (e.key === 'Enter' || e.key === ' ') {
+    else if (e.key === 'Enter' || e.key === ' ' || SettingsMenu.isActionPressed('accept', e)) {
         e.preventDefault();
         triggerConfirmEffect();
     }
-    else if (e.key === 'Escape' || e.key === 'Backspace') {
+    else if (e.key === 'Escape' || e.key === 'Backspace' || SettingsMenu.isActionPressed('back', e)) {
         SoundManager.playSFX(cancelSound);
     }
 });
 
+const MainMenu = { refreshLanguage };
 initSprites();

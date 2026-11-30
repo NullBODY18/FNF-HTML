@@ -67,6 +67,7 @@ const GameplayScreen = (() => {
     const NOTE_SIZE = 104;
     const LANE_GAP = 126;
     const SYNC_DRIFT_SEC = 0.03;
+    const AUDIO_CORRECTION_THRESHOLD_SEC = 0.08;
 
     let isOpen = false;
     let isPaused = false;
@@ -93,13 +94,13 @@ const GameplayScreen = (() => {
     let playbackToken = 0;
     let rafId = null;
     let sessionId = 0;
+    let lastAudioSyncAt = 0;
 
     let atlasImage = null;
     let atlasFrames = new Map();
     const cutPngCache = new Map();
     let clockImage = null;
 
-    const cancelSound = new Audio('sounds/cancelMenu.ogg');
 
     const overlay = document.createElement('div');
     overlay.id = 'gameplay-overlay';
@@ -351,8 +352,8 @@ const GameplayScreen = (() => {
         try {
             const res = await fetch(`${encodeURI(url)}?t=${Date.now()}`, { cache: 'no-store' });
             if (!res.ok) return null;
-            const text = await res.text();
-            if (!text || !text.trim()) return null;
+            const text = (await res.text()).replace(/\u0000+$/g, '').trim();
+            if (!text) return null;
             return JSON.parse(text);
         } catch (_) {
             return null;
@@ -370,33 +371,34 @@ const GameplayScreen = (() => {
             const audio = SoundManager.register(new Audio(encodeURI(url)), volume);
             audio.preload = 'auto';
             let settled = false;
-
+            let timeoutId = null;
+            const cleanupListeners = () => {
+                audio.removeEventListener('loadedmetadata', handleReady);
+                audio.removeEventListener('canplay', handleReady);
+                audio.removeEventListener('error', handleError);
+            };
             const finish = (ok) => {
                 if (settled) return;
                 settled = true;
+                if (timeoutId !== null) clearTimeout(timeoutId);
+                cleanupListeners();
+                if (!ok) SoundManager.unregister(audio);
                 resolve(ok ? audio : null);
             };
-
-            audio.addEventListener('canplaythrough', () => {
-                if (onMeta) onMeta(audio);
-                finish(true);
-            }, { once: true });
-
-            audio.addEventListener('loadedmetadata', () => {
-                if (onMeta) onMeta(audio);
-            }, { once: true });
-
-            audio.addEventListener('error', () => {
-                finish(false);
-            }, { once: true });
-
-            audio.load();
-            setTimeout(() => {
-                if (!settled) {
-                    if (audio.readyState >= 2) finish(true);
-                    else finish(false);
+            const handleReady = () => {
+                if (audio.readyState >= 1) {
+                    if (onMeta) onMeta(audio);
+                    finish(true);
                 }
-            }, 1200);
+            };
+            const handleError = () => finish(false);
+            audio.addEventListener('loadedmetadata', handleReady);
+            audio.addEventListener('canplay', handleReady);
+            audio.addEventListener('error', handleError, { once: true });
+            timeoutId = setTimeout(() => finish(audio.readyState >= 1), 10000);
+            audio.load();
+            // Some browsers fire loadedmetadata before handlers attach or only after load().
+            if (audio.readyState >= 1) handleReady();
         });
     }
 
@@ -410,15 +412,8 @@ const GameplayScreen = (() => {
 
         let chosenInst = null;
         for (const candidate of instCandidates) {
-            const track = await loadAudioBufferElement(candidate, 0.85, (a) => {
-                if (!loadedFromChart && notes.length === 0 && Number.isFinite(a.duration)) {
-                    notes = generatePatternNotes(bpm, currentDiff, a.duration);
-                }
-            });
-            if (track) {
-                chosenInst = track;
-                break;
-            }
+            chosenInst = await loadAudioBufferElement(candidate, 0.85);
+            if (chosenInst) break;
         }
 
         const voicesCandidates = [
@@ -426,70 +421,63 @@ const GameplayScreen = (() => {
             `songs/${songSlug}/music/Voices-bf.ogg`,
             `songs/${songSlug}/music/Voices-dad.ogg`
         ];
-
         let chosenVoices = null;
-        for (const vCandidate of voicesCandidates) {
-            const vTrack = await loadAudioBufferElement(vCandidate, 0.85);
-            if (vTrack) {
-                chosenVoices = vTrack;
-                break;
-            }
+        for (const candidate of voicesCandidates) {
+            chosenVoices = await loadAudioBufferElement(candidate, 0.85);
+            if (chosenVoices) break;
         }
-
         return { inst: chosenInst, voices: chosenVoices };
     }
 
     function extractNotesFromChartJson(chartJson) {
-        if (!chartJson) return null;
-
-        const songObj = (chartJson.song && typeof chartJson.song === 'object') ? chartJson.song : chartJson;
+        if (!chartJson || typeof chartJson !== 'object') return null;
+        const songObj = chartJson.song && typeof chartJson.song === 'object' ? chartJson.song : chartJson;
         const rawNotes = Array.isArray(songObj.notes)
             ? songObj.notes
             : (Array.isArray(chartJson.notes) ? chartJson.notes : null);
-
         if (!rawNotes || rawNotes.length === 0) return null;
 
-        if (Array.isArray(rawNotes[0].sectionNotes)) {
+        if (rawNotes.some((section) => section && Array.isArray(section.sectionNotes))) {
             const playerNotes = [];
             const allNotesFallback = [];
-
-            for (const sec of rawNotes) {
-                if (!Array.isArray(sec.sectionNotes)) continue;
-                const mustHit = sec.mustHitSection !== false;
-
-                for (const n of sec.sectionNotes) {
-                    if (!Array.isArray(n) || n.length < 2) continue;
-                    const timeMs = Number(n[0]);
-                    const rawData = Number(n[1]);
-                    if (!Number.isFinite(timeMs) || !Number.isFinite(rawData) || rawData < 0) continue;
-
+            for (const section of rawNotes) {
+                if (!section || !Array.isArray(section.sectionNotes)) continue;
+                const mustHit = section.mustHitSection !== false;
+                for (const raw of section.sectionNotes) {
+                    if (!Array.isArray(raw) || raw.length < 2) continue;
+                    const timeMs = Number(raw[0]);
+                    const rawData = Number(raw[1]);
+                    if (!Number.isFinite(timeMs) || timeMs < 0 || !Number.isFinite(rawData) || rawData < 0) continue;
                     const lane = ((Math.floor(rawData) % 4) + 4) % 4;
-                    const noteObj = { timeMs, lane, hit: false, missed: false };
-                    allNotesFallback.push(noteObj);
-
-                    const isPlayerNote = mustHit ? rawData < 4 : rawData >= 4;
-                    if (isPlayerNote) {
-                        playerNotes.push(noteObj);
-                    }
+                    const note = { timeMs, lane, hit: false, missed: false };
+                    allNotesFallback.push(note);
+                    if (mustHit ? rawData < 4 : rawData >= 4) playerNotes.push(note);
                 }
             }
-
-            const chosen = playerNotes.length > 0 ? playerNotes : allNotesFallback;
-            chosen.sort((a, b) => a.timeMs - b.timeMs);
-            return chosen.length > 0 ? chosen : null;
+            const selected = playerNotes.length ? playerNotes : allNotesFallback;
+            selected.sort((a, b) => a.timeMs - b.timeMs);
+            return selected.length ? selected : null;
         }
 
         const flat = [];
-        for (const n of rawNotes) {
-            if (!n || typeof n !== 'object') continue;
-            const timeMs = Number(n.t ?? n.time ?? n.timeMs);
-            const lane = Number(n.d ?? n.lane ?? n.dir);
-            if (Number.isFinite(timeMs) && Number.isFinite(lane)) {
-                flat.push({ timeMs, lane: ((Math.floor(lane) % 4) + 4) % 4, hit: false, missed: false });
+        for (const note of rawNotes) {
+            let timeMs;
+            let direction;
+            if (Array.isArray(note)) {
+                [timeMs, direction] = note;
+            } else if (note && typeof note === 'object') {
+                timeMs = note.t ?? note.time ?? note.timeMs;
+                direction = note.d ?? note.data ?? note.lane ?? note.noteData ?? note.direction ?? note.dir;
+            } else {
+                continue;
             }
+            timeMs = Number(timeMs);
+            direction = Number(direction);
+            if (!Number.isFinite(timeMs) || timeMs < 0 || !Number.isFinite(direction) || direction < 0) continue;
+            flat.push({ timeMs, lane: ((Math.floor(direction) % 4) + 4) % 4, hit: false, missed: false });
         }
         flat.sort((a, b) => a.timeMs - b.timeMs);
-        return flat.length > 0 ? flat : null;
+        return flat.length ? flat : null;
     }
 
     function generatePatternNotes(songBpm, diffId, durationSec) {
@@ -548,80 +536,87 @@ const GameplayScreen = (() => {
     }
 
     function setTrackTime(track, seconds) {
-        if (!track) return;
+        if (!track || track.readyState < 1 || !Number.isFinite(seconds)) return false;
+        const safeSeconds = Number.isFinite(track.duration) && track.duration > 0
+            ? Math.min(Math.max(0, seconds), Math.max(0, track.duration - 0.02))
+            : Math.max(0, seconds);
         try {
-            if (typeof track.fastSeek === 'function' && track.readyState >= 1) {
-                track.fastSeek(seconds);
-            } else {
-                track.currentTime = seconds;
-            }
+            // currentTime is more precise than fastSeek, which may snap to a keyframe.
+            track.currentTime = safeSeconds;
+            return true;
         } catch (_) {
-            try {
-                track.currentTime = seconds;
-            } catch (__) {}
+            try { track.currentTime = safeSeconds; return true; } catch (__) { return false; }
         }
     }
 
-    function stopMusic() {
+    function pauseTracks() {
         playbackToken++;
         [instAudio, voicesAudio].forEach((track) => {
             if (!track) return;
-            try {
-                track.pause();
-                track.currentTime = 0;
-                track.src = '';
-                track.load();
-            } catch (_) {}
+            try { track.pause(); } catch (_) {}
+        });
+    }
+
+    function stopMusic() {
+        pauseTracks();
+        [instAudio, voicesAudio].forEach((track) => {
+            if (!track) return;
+            SoundManager.unregister(track);
         });
         instAudio = null;
         voicesAudio = null;
     }
 
-    function pauseTracks() {
-        playbackToken++;
-        if (instAudio && !instAudio.paused) instAudio.pause();
-        if (voicesAudio && !voicesAudio.paused) voicesAudio.pause();
-    }
-
     async function startTracksAtTimer(ms) {
         const token = ++playbackToken;
+        const session = sessionId;
         const targetSec = Math.max(0, ms / 1000);
+        const tracks = [instAudio, voicesAudio].filter(Boolean);
 
-        if (instAudio && !instAudio.paused) instAudio.pause();
-        if (voicesAudio && !voicesAudio.paused) voicesAudio.pause();
+        tracks.forEach((track) => { try { track.pause(); } catch (_) {} });
+        if (tracks.some((track) => track.readyState < 1)) return;
+        tracks.forEach((track) => setTrackTime(track, targetSec));
+        if (token !== playbackToken || !isOpen || session !== sessionId || isPaused) return;
 
-        setTrackTime(instAudio, targetSec);
-        setTrackTime(voicesAudio, targetSec);
-
-        if (token !== playbackToken) return;
-
-        const playTasks = [];
-        if (instAudio) playTasks.push(instAudio.play().catch(() => {}));
-        if (voicesAudio) playTasks.push(voicesAudio.play().catch(() => {}));
-
-        await Promise.all(playTasks);
-        if (token !== playbackToken) {
-            pauseTracks();
+        const results = await Promise.allSettled(tracks.map((track) => track.play()));
+        if (token !== playbackToken || !isOpen || session !== sessionId || isPaused) {
+            // Never let a stale play() completion resurrect music after pause or exit.
+            if (!isOpen || isPaused || session !== sessionId) {
+                tracks.forEach((track) => { try { track.pause(); } catch (_) {} });
+            }
             return;
         }
-
-        if (instAudio && voicesAudio && Number.isFinite(instAudio.currentTime)) {
-            if (Math.abs(voicesAudio.currentTime - instAudio.currentTime) > 0.025) {
-                setTrackTime(voicesAudio, instAudio.currentTime);
-            }
-        }
-    }
-
-    function keepVoicesSynced() {
-        if (!instAudio || !voicesAudio || isPaused) return;
-        if (instAudio.paused || !Number.isFinite(instAudio.currentTime)) return;
-
-        const drift = voicesAudio.currentTime - instAudio.currentTime;
-        if (Math.abs(drift) > SYNC_DRIFT_SEC) {
+        results.forEach((result) => {
+            if (result.status === 'rejected') console.warn('Audio playback was blocked or failed.', result.reason);
+        });
+        if (instAudio && voicesAudio && instAudio.readyState >= 1 && voicesAudio.readyState >= 1) {
             setTrackTime(voicesAudio, instAudio.currentTime);
         }
-        if (voicesAudio.paused && voicesAudio.readyState >= 2) {
-            voicesAudio.play().catch(() => {});
+        lastAudioSyncAt = performance.now();
+    }
+
+    function syncTracksToSongTime(nowMs) {
+        if (isPaused || !isOpen || !instAudio || instAudio.paused || instAudio.readyState < 1) return;
+        if (nowMs - lastAudioSyncAt < 250) return;
+        lastAudioSyncAt = nowMs;
+        const targetSec = songTimeMs / 1000;
+        if (Math.abs(instAudio.currentTime - targetSec) > AUDIO_CORRECTION_THRESHOLD_SEC) {
+            setTrackTime(instAudio, targetSec);
+        }
+        if (voicesAudio && voicesAudio.readyState >= 1) {
+            const voiceTarget = instAudio.currentTime;
+            if (voicesAudio.paused || Math.abs(voicesAudio.currentTime - voiceTarget) > SYNC_DRIFT_SEC) {
+                setTrackTime(voicesAudio, voiceTarget);
+                if (!voicesAudio.paused) return;
+                const token = playbackToken;
+                const session = sessionId;
+                const voicesTrack = voicesAudio;
+                voicesTrack.play().then(() => {
+                    if ((isPaused || !isOpen || session !== sessionId) && token !== playbackToken) {
+                        try { voicesTrack.pause(); } catch (_) {}
+                    }
+                }).catch(() => {});
+            }
         }
     }
 
@@ -691,7 +686,7 @@ const GameplayScreen = (() => {
     function drawFrame(nowMs) {
         if (!isOpen) return;
 
-        const dtMs = Math.max(0, Math.min(100, nowMs - lastFrameTimeMs));
+        const dtMs = Math.max(0, nowMs - lastFrameTimeMs);
         lastFrameTimeMs = nowMs;
 
         ctx.fillStyle = '#3a3a3a';
@@ -699,7 +694,7 @@ const GameplayScreen = (() => {
 
         if (!isPaused) {
             songTimeMs += dtMs;
-            keepVoicesSynced();
+            syncTracksToSongTime(nowMs);
 
             for (let i = 0; i < 4; i++) {
                 const st = laneStates[i];
@@ -781,7 +776,7 @@ const GameplayScreen = (() => {
 
         for (let i = 0; i < notes.length; i++) {
             const n = notes[i];
-            if (n.hit || n.lane !== laneIndex) continue;
+            if (n.hit || n.missed || n.lane !== laneIndex) continue;
             const diff = Math.abs(n.timeMs - effectiveTimeMs);
             if (diff <= HIT_WINDOW_MS && diff < bestDiff) {
                 bestDiff = diff;
@@ -806,13 +801,14 @@ const GameplayScreen = (() => {
         }
 
         const k = (e.key || '').toLowerCase();
-        if (e.key === 'Escape' || k === 'p' || k === 'з') {
+        if (e.key === 'Escape' || SettingsMenu.isActionPressed('back', e) || k === 'p' || k === 'з' || e.code === 'KeyP') {
             e.preventDefault();
             e.stopPropagation();
             enterPause();
             return;
         }
 
+        if (isPaused) return;
         const laneIdx = findLaneByEvent(e);
         if (laneIdx !== -1) {
             e.preventDefault();
@@ -866,8 +862,8 @@ const GameplayScreen = (() => {
         stopMusic();
         const tracks = await resolveAudioTracks(currentSong.slug, currentDiff);
         if (!isOpen || mySession !== sessionId) {
-            if (tracks.inst) tracks.inst.pause();
-            if (tracks.voices) tracks.voices.pause();
+            if (tracks.inst) SoundManager.unregister(tracks.inst);
+            if (tracks.voices) SoundManager.unregister(tracks.voices);
             return;
         }
 
@@ -882,6 +878,7 @@ const GameplayScreen = (() => {
         songTimeMs = 0;
         lastFrameTimeMs = performance.now();
         await startTracksAtTimer(0);
+        if (!isOpen || mySession !== sessionId) return;
         rafId = requestAnimationFrame(drawFrame);
     }
 
@@ -890,17 +887,14 @@ const GameplayScreen = (() => {
         isOpen = false;
         isPaused = false;
         sessionId++;
-
-        if (typeof PauseMenu !== 'undefined') {
-            await PauseMenu.hide();
-        }
+        pauseTracks();
         if (rafId) {
             cancelAnimationFrame(rafId);
             rafId = null;
         }
         stopMusic();
         overlay.classList.add('hidden');
-        SoundManager.playSFX(cancelSound);
+        if (typeof PauseMenu !== 'undefined') await PauseMenu.hide();
 
         if (onCloseCallback) {
             const cb = onCloseCallback;
@@ -909,10 +903,33 @@ const GameplayScreen = (() => {
         }
     }
 
+    function seek(milliseconds) {
+        if (!Number.isFinite(Number(milliseconds))) return false;
+        songTimeMs = Math.max(0, Number(milliseconds));
+        const effectiveTimeMs = songTimeMs + getOffsetMs();
+        notes.forEach((note) => {
+            note.hit = false;
+            note.missed = note.timeMs < effectiveTimeMs - HIT_WINDOW_MS;
+        });
+        lastFrameTimeMs = performance.now();
+        updateHudTimer(songTimeMs);
+        if (instAudio && instAudio.readyState >= 1) {
+            if (isPaused) {
+                setTrackTime(instAudio, songTimeMs / 1000);
+                if (voicesAudio) setTrackTime(voicesAudio, songTimeMs / 1000);
+            } else {
+                startTracksAtTimer(songTimeMs);
+            }
+        }
+        return true;
+    }
+
     return {
         open,
         close,
+        seek,
         isOpen: () => isOpen,
-        getOffsetMs
+        getOffsetMs,
+        getSongTimeMs: () => songTimeMs
     };
 })();

@@ -81,6 +81,13 @@ body {
     image-rendering: high-quality;
 }
 
+.menu-locale-label {
+    justify-content: center;
+    max-width: min(92vw, 760px);
+    white-space: nowrap;
+    filter: drop-shadow(0 4px 0 #000);
+}
+
 @keyframes itemFlicker {
     0%, 100% { opacity: 1; }
     50% { opacity: 0; }
@@ -138,6 +145,16 @@ body {
     justify-content: center;
     gap: 14px;
     height: 44px;
+}
+
+#freeplay-diff-label {
+    color: #fff;
+    font-family: 'Arial Black', Impact, sans-serif;
+    font-size: 20px;
+    letter-spacing: 2px;
+    text-shadow: 0 2px 0 #000;
+    min-width: 100px;
+    text-align: center;
 }
 
 .freeplay-arrow {
@@ -240,10 +257,12 @@ body {
 }
 
 #pause-overlay {
-    position: fixed;
+    position: absolute;
     inset: 0;
-    z-index: 70;
-    background-color: rgba(0, 0, 0, 0.72);
+    z-index: 100;
+    isolation: isolate;
+    background-color: rgba(0, 0, 0, 0.86);
+    backdrop-filter: blur(3px);
     display: flex;
     flex-direction: column;
     align-items: center;

@@ -1,4 +1,7 @@
 {
+  "main.freeplay": "ВІЛЬНА ГРА",
+  "main.options": "НАЛАШТУВАННЯ",
+  "main.mods": "МОДИ",
   "settings.title": "НАЛАШТУВАННЯ",
   "settings.controls": "КЕРУВАННЯ",
   "settings.preference": "ПЕРЕВАГИ",
